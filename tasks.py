@@ -1,4 +1,5 @@
 import os
+import secrets
 import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import smtplib
@@ -7,19 +8,34 @@ from email.mime.multipart import MIMEMultipart
 from celery import Celery
 from celery.schedules import crontab
 from config import Config
-from models import User, PlacementDrive
+from exports import applications_csv
+from models import db, StudentProfile
 from datetime import datetime, timedelta
 import logging
 
 def make_celery(app_name=__name__):
     celery = Celery(
         app_name,
-        broker=Config.CELERY_BROKER_URL
+        broker=Config.CELERY_BROKER_URL,
+        backend=Config.CELERY_RESULT_BACKEND
     )
     return celery
 
 celery_app = make_celery()
 
+
+@celery_app.task
+def export_applications_csv(student_id):
+    from app import create_app
+    app = create_app()
+    with app.app_context():
+        student = db.session.get(StudentProfile, student_id)
+        # A random name, so nobody can open another student's file by guessing it
+        filename = f"applications_export_{secrets.token_hex(16)}.csv"
+        filepath = os.path.join(app.root_path, 'static', filename)
+        with open(filepath, 'w', newline='') as f:
+            f.write(applications_csv(student))
+        return filepath
 
 @celery_app.task
 def daily_reminders():

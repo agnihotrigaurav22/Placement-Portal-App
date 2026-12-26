@@ -15,8 +15,8 @@ class Config:
     # The demo never touches the shared database, and Vercel has nowhere to put one.
     SQLALCHEMY_DATABASE_URI = 'sqlite://' if SANDBOX else os.environ.get('DATABASE_URL', 'sqlite:///ppa_database.db')
 
-    # Optional: gives the built-in admin account a password for normal login.
-    ADMIN_PASSWORD = os.environ.get('ADMIN_PASSWORD')
+    # Set your own before putting this online with real data.
+    ADMIN_PASSWORD = os.environ.get('ADMIN_PASSWORD', 'admin123')
 
     SESSION_COOKIE_SAMESITE = 'Lax'
     SESSION_COOKIE_SECURE = bool(os.environ.get('VERCEL'))
@@ -26,8 +26,9 @@ class Config:
     CACHE_REDIS_URL = os.environ.get('CACHE_REDIS_URL')
     CACHE_DEFAULT_TIMEOUT = 300
 
-    # Scheduled emails (tasks.py). Nothing is sent unless these are set.
+    # Background jobs (tasks.py). No email is sent unless the mail settings are set.
     CELERY_BROKER_URL = os.environ.get('CELERY_BROKER_URL', 'redis://localhost:6379/1')
+    CELERY_RESULT_BACKEND = os.environ.get('CELERY_RESULT_BACKEND', 'redis://localhost:6379/2')
     MAIL_SERVER = os.environ.get('MAIL_SERVER', 'smtp.gmail.com')
     MAIL_PORT = int(os.environ.get('MAIL_PORT', 587))
     MAIL_USERNAME = os.environ.get('MAIL_USERNAME')

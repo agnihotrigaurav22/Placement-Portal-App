@@ -9,3 +9,5 @@ venv/
 .DS_Store
 .vscode/
 .idea/
+static/applications_export_*.csv
+celerybeat-schedule*

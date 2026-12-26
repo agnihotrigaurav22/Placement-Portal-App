@@ -1,330 +1,1121 @@
-const { createApp, ref, reactive, computed, onMounted, watch, nextTick } = Vue;
-const { createRouter, createWebHistory, useRouter, useRoute } = VueRouter;
+const { createApp, ref, reactive, onMounted, computed } = Vue;
+const { createRouter, createWebHistory } = VueRouter;
 
-const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-if (!calm) document.documentElement.classList.add('motion');
+// Make axios use authorization header globally if token exists
+axios.interceptors.request.use(config => {
+    const token = localStorage.getItem('token');
+    if (token) {
+        config.headers.Authorization = `Bearer ${token}`;
+    }
+    return config;
+});
 
-/* Session, messages and talking to the server */
-const me = reactive({ token: localStorage.getItem('token') || '', role: localStorage.getItem('role') || '', name: localStorage.getItem('name') || '' });
-const HOME = { student: '/student/drives', company: '/company/drives', admin: '/admin/dashboard' };
-const toast = ref('');
-let toastTimer;
-function say(message) { toast.value = message; clearTimeout(toastTimer); toastTimer = setTimeout(() => { toast.value = ''; }, 4200); }
+// An expired or blocked login used to leave every page blank, so go back to the login page
+axios.interceptors.response.use(res => res, err => {
+    if (err.response?.status === 401 && localStorage.getItem('token')) {
+        ['token', 'role', 'name'].forEach(key => localStorage.removeItem(key));
+        window.location.href = '/login';
+    }
+    return Promise.reject(err);
+});
 
-function signIn(data) {
-  Object.assign(me, { token: data.access_token, role: data.role, name: data.name });
-  for (const k of ['token', 'role', 'name']) localStorage.setItem(k, me[k]);
-}
-function signOut() { Object.assign(me, { token: '', role: '', name: '' }); for (const k of ['token', 'role', 'name']) localStorage.removeItem(k); }
-
-async function send(method, url, body) {
-  const res = await fetch('/api' + url, {
-    method, signal: AbortSignal.timeout(15000), headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(me.token ? { Authorization: `Bearer ${me.token}` } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  if (res.status === 401 && me.token && !url.startsWith('/auth/login')) { signOut(); router.push('/'); }
-  return res;
-}
-async function api(method, url, body) {
-  const res = await send(method, url, body).catch(() => { throw new Error("The server didn't answer. Check your connection and try again."); }), data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.msg || 'Something went wrong. Try again.');
-  return data;
-}
-async function attempt(work) { try { return await work(); } catch (e) { say(e.message); } }
-const opening = ref('');
-async function tryAs(role) {
-  if (opening.value) return;
-  opening.value = role;
-  await attempt(async () => { signIn(await api('POST', `/auth/demo/${role}`)); await router.push(HOME[role]); });
-  opening.value = '';
-}
-
-/* Dates */
-const day = iso => new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
-const when = iso => new Date(iso).toLocaleString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
-const localInput = d => new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
-function left(iso) {
-  const days = Math.ceil((new Date(iso) - Date.now()) / 864e5);
-  return days < 1 ? 'Closed' : days === 1 ? 'Closes today' : `${day(iso)}, ${days} days left`;
-}
-
-const PAPERS = ['--yellow', '--blue', '--white', '--pink', '--green'], TILTS = [-1.6, 1.1, -.7, 1.9, -1.2, .8, 1.5, -1.9];
-const paper = (n, m = n) => ({ '--paper': `var(${PAPERS[n % PAPERS.length]})`, '--tilt': `${TILTS[m % TILTS.length]}deg` });
-
-const Notice = {
-  props: { d: Object, n: Number, off: Boolean, brief: Boolean }, setup: () => ({ paper, left }),
-  template: `<article class="slot" :class="{ off }" :aria-hidden="off || null"><span class="pin"></span>
-    <div class="note" :style="paper(n)"><span class="who">{{ d.company_name }}</span><h3>{{ d.job_title || 'Job title' }}</h3>
-      <p v-if="!brief">{{ d.job_description }}</p>
-      <dl><dt>CGPA</dt><dd class="num">{{ d.min_cgpa || 0 }} or more</dd><dt>Open to</dt><dd>{{ d.branches.join(', ') === 'Any' ? 'Every branch' : d.branches.join(', ') }}</dd><template v-if="!brief && d.application_deadline"><dt>Deadline</dt><dd>{{ left(d.application_deadline) }}</dd></template></dl>
-      <slot></slot></div></article>`,
-};
-
+// Components
 const Home = {
-  components: { Notice },
-  setup() {
-    const drives = ref([]), cgpa = ref(8.6), branch = ref('CSE'), names = ['CSE', 'Data Science', 'ECE', 'IT', 'EEE', 'Mechanical', 'Civil'];
-    const fits = d => cgpa.value >= d.min_cgpa && (d.branches.includes('Any') || d.branches.includes(branch.value));
-    onMounted(() => attempt(async () => { drives.value = (await api('GET', '/drives')).slice(0, 8); }));
-    return { drives, cgpa, branch, names, fits, open: computed(() => drives.value.filter(fits).length), tryAs, opening };
-  },
-  template: `<section class="hero felt"><div class="wrap">
-      <div class="hero-top"><div><h1>Only see the jobs you can actually apply for</h1>
-        <div class="go"><button class="btn light" :aria-busy="opening === 'student'" @click="tryAs('student')">Try it as a student</button><button class="btn ghost" :aria-busy="opening === 'company'" @click="tryAs('company')">As a company</button><button class="btn ghost" :aria-busy="opening === 'admin'" @click="tryAs('admin')">As the placement office</button></div></div>
-        <div class="dials">
-          <div><label for="cgpa">Your CGPA <output class="num">{{ (+cgpa).toFixed(1) }}</output></label><input id="cgpa" type="range" min="5" max="10" step="0.1" v-model.number="cgpa"></div>
-          <div><label for="branch">Your branch</label><select id="branch" v-model="branch"><option v-for="b in names">{{ b }}</option></select></div>
-          <p aria-live="polite"><strong>{{ open }} of {{ drives.length }}</strong> jobs are open to you.</p>
-        </div></div>
-      <div class="board"><Notice v-for="(d, i) in drives" :key="d.id" :d="d" :n="i" :off="!fits(d)" brief /></div>
-    </div></section>
-    <section class="wrap parts">
-      <div><h2>Students apply once and watch it move</h2><p>Every notice says whether you qualify, and if you don't, exactly why. After you apply, you can follow each application from the first step to the offer letter.</p></div>
-      <div><h2>Companies hire from one board</h2><p>Drag a student from applied to shortlisted to selected, book the interview and write the offer in the same place.</p></div>
-      <div><h2>The placement office decides</h2><p>No company or job reaches students until it has been approved.</p></div>
-    </section>`,
-};
-
-const DemoSide = {
-  setup: () => ({ tryAs, opening }),
-  template: `<div class="felt"><h2>Just looking? You don't need an account.</h2><div class="fields"><button class="btn light" :aria-busy="opening === 'student'" @click="tryAs('student')">Try it as a student</button><button class="btn ghost" :aria-busy="opening === 'company'" @click="tryAs('company')">Try it as a company</button><button class="btn ghost" :aria-busy="opening === 'admin'" @click="tryAs('admin')">Try it as the placement office</button></div></div>`,
-};
+    template: `
+    <div class="container py-xl-5 py-4">
+        <div class="row align-items-center mb-5">
+            <div class="col-lg-6 text-center text-lg-start mb-4 mb-lg-0">
+                <h1 class="display-4 fw-bolder text-dark mb-3">Empower Your <span class="text-primary">Campus Placements</span></h1>
+                <p class="lead text-muted mb-4">A streamlined platform to efficiently manage recruitment activities, bridging the gap between universities, talented students, and top tech companies.</p>
+                <div class="d-grid gap-2 d-md-flex justify-content-md-start">
+                    <router-link to="/register" class="btn btn-primary btn-lg px-4 me-md-2 shadow-sm">Get Started</router-link>
+                    <router-link to="/login" class="btn btn-outline-secondary btn-lg px-4">Sign In</router-link>
+                </div>
+            </div>
+            <div class="col-lg-6">
+                <img src="https://images.unsplash.com/photo-1522202176988-66273c2fd55f?ixlib=rb-4.0.3&auto=format&fit=crop&w=800&q=80" alt="Students Collaborative Working" class="img-fluid rounded-4 shadow-lg hero-img-hover" style="object-fit: cover;">
+            </div>
+        </div>
+        
+        <div class="row mt-5 pt-4 text-center">
+            <div class="col-md-4 mb-4">
+                <div class="p-4 border rounded-4 bg-white shadow-sm h-100 feature-card">
+                    <h3 class="h5 text-primary fw-bold mt-2">For Students</h3>
+                    <p class="text-muted small mt-3">Build a comprehensive branch profile, reliably explore approved placement drives, and track your interview schedules efficiently all in one place.</p>
+                </div>
+            </div>
+            <div class="col-md-4 mb-4">
+                <div class="p-4 border rounded-4 bg-white shadow-sm h-100 feature-card">
+                    <h3 class="h5 text-primary fw-bold mt-2">For Companies</h3>
+                    <p class="text-muted small mt-3">Post detailed placement drives, seamlessly review student applications securely, issue offer letters directly, and recruit top university talent.</p>
+                </div>
+            </div>
+            <div class="col-md-4 mb-4">
+                <div class="p-4 border rounded-4 bg-white shadow-sm h-100 feature-card">
+                    <h3 class="h5 text-primary fw-bold mt-2">For Institutes</h3>
+                    <p class="text-muted small mt-3">Maintain administrative control over the entire campus recruitment cycle. Approve or blacklist companies, and automatically generate placement activity reports.</p>
+                </div>
+            </div>
+        </div>
+    </div>
+`};
 
 const Login = {
-  components: { DemoSide },
-  setup() {
-    const form = reactive({ email: '', password: '' }), error = ref('');
-    const go = async () => { error.value = ''; try { signIn(await api('POST', '/auth/login', form)); router.push(HOME[me.role]); } catch (e) { error.value = e.message; } };
-    return { form, error, go };
-  },
-  template: `<div class="wrap signin"><div class="card"><h1>Sign in</h1><p v-if="error" class="oops" role="alert">{{ error }}</p>
-    <form class="fields" @submit.prevent="go"><div><label for="email">Email</label><input id="email" type="email" v-model="form.email" autocomplete="email" required></div><div><label for="pw">Password</label><input id="pw" type="password" v-model="form.password" autocomplete="current-password" required></div><button class="btn">Sign in</button></form>
-    <p class="soft">No account yet? <router-link to="/register">Make one</router-link></p></div><DemoSide /></div>`,
-};
+    template: `
+        <div class="row justify-content-center">
+            <div class="col-md-6">
+                <div class="card p-4">
+                    <h3 class="text-center mb-4 text-primary">Login</h3>
+                    <div v-if="error" class="alert alert-danger">{{ error }}</div>
+                    <form @submit.prevent="login">
+                        <div class="mb-3">
+                            <label class="form-label">Email</label>
+                            <input v-model="email" type="email" class="form-control border-dark" required>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">Password</label>
+                            <input v-model="password" type="password" class="form-control border-dark" required>
+                        </div>
+                        <button type="submit" class="btn btn-primary w-100 fw-bold">Login</button>
+                    </form>
+                    <div class="mt-3 text-center">
+                        <small>Don't have an account? <router-link to="/register" class="text-decoration-none fw-bold text-primary">Register here</router-link></small>
+                    </div>
+                </div>
+            </div>
+        </div>
+    `,
+    setup() {
+        const email = ref('');
+        const password = ref('');
+        const error = ref('');
 
-const StudentFields = { props: ['form'], template: `
-  <div><label for="name">Name</label><input id="name" v-model="form.name" autocomplete="name" required></div>
-  <div class="two"><div><label for="branch">Branch</label><input id="branch" v-model="form.branch" list="branches" required><datalist id="branches"><option v-for="b in ['CSE','Data Science','ECE','IT','EEE','Mechanical','Civil']" :value="b"></option></datalist></div><div><label for="cg">CGPA</label><input id="cg" type="number" step="0.01" min="0" max="10" v-model="form.cgpa" required></div></div>
-  <div class="two"><div><label for="yr">Graduation year</label><input id="yr" type="number" v-model="form.year_of_graduation" required></div><div><label for="cv">Resume link</label><input id="cv" type="url" v-model="form.resume_link" placeholder="https://"></div></div>` };
-const CompanyFields = { props: ['form'], template: `
-  <div><label for="cname">Company name</label><input id="cname" v-model="form.company_name" autocomplete="organization" required></div>
-  <div><label for="hr">HR contact</label><input id="hr" v-model="form.hr_contact" placeholder="Email or phone" required></div>
-  <div><label for="site">Website</label><input id="site" type="url" v-model="form.website" placeholder="https://"></div>` };
+        const login = async () => {
+            try {
+                const res = await axios.post('/api/auth/login', { email: email.value, password: password.value });
+                localStorage.setItem('token', res.data.access_token);
+                localStorage.setItem('role', res.data.role);
+                localStorage.setItem('name', res.data.name);
+                window.location.href = `/${res.data.role}/dashboard`;
+            } catch (err) {
+                error.value = err.response?.data?.msg || 'Login failed';
+            }
+        };
+
+        return { email, password, error, login };
+    }
+};
 
 const Register = {
-  components: { DemoSide, StudentFields, CompanyFields },
-  setup() {
-    const form = reactive({ role: 'student', email: '', password: '', name: '', branch: '', cgpa: '', year_of_graduation: new Date().getFullYear() + 1, resume_link: '', company_name: '', hr_contact: '', website: '' });
-    const error = ref(''), done = ref('');
-    const go = async () => {
-      error.value = '';
-      try { const r = await api('POST', '/auth/register', form); if (r.access_token) { signIn(r); router.push(HOME[me.role]); } else done.value = r.msg; } catch (e) { error.value = e.message; }
-    };
-    return { form, error, done, go };
-  },
-  template: `<div class="wrap signin"><div class="card"><h1>Make an account</h1><p v-if="done"><strong>{{ done }}</strong></p><p v-if="error" class="oops" role="alert">{{ error }}</p>
-    <form v-if="!done" class="fields" @submit.prevent="go"><div class="pick" role="radiogroup" aria-label="Account type"><label><input type="radio" value="student" v-model="form.role">Student</label><label><input type="radio" value="company" v-model="form.role">Company</label></div>
-      <div><label for="email">Email</label><input id="email" type="email" v-model="form.email" autocomplete="email" required></div><div><label for="pw">Password</label><input id="pw" type="password" minlength="6" v-model="form.password" autocomplete="new-password" required></div>
-      <StudentFields v-if="form.role === 'student'" :form="form" /><CompanyFields v-else :form="form" /><button class="btn">Make account</button></form>
-    <p class="soft">Already have one? <router-link to="/login">Sign in</router-link></p></div><DemoSide /></div>`,
+    template: `
+        <div class="row justify-content-center">
+            <div class="col-md-8">
+                <div class="card p-4 border-0 shadow-lg">
+                    <h3 class="text-center mb-4 text-primary">Register</h3>
+                    <div v-if="error" class="alert alert-danger">{{ error }}</div>
+                    <div v-if="success" class="alert alert-success">{{ success }}</div>
+                    
+                    <form @submit.prevent="register">
+                        <div class="mb-3">
+                            <label class="form-label d-block">Role</label>
+                            <div class="form-check form-check-inline">
+                                <input class="form-check-input" type="radio" v-model="form.role" value="student" id="roleStudent">
+                                <label class="form-check-label" for="roleStudent">Student</label>
+                            </div>
+                            <div class="form-check form-check-inline">
+                                <input class="form-check-input" type="radio" v-model="form.role" value="company" id="roleCompany">
+                                <label class="form-check-label" for="roleCompany">Company</label>
+                            </div>
+                        </div>
+                        
+                        <div class="mb-3">
+                            <label class="form-label">Email</label>
+                            <input v-model="form.email" type="email" class="form-control border-dark" required>
+                        </div>
+                        
+                        <div class="mb-3">
+                            <label class="form-label">Password</label>
+                            <input v-model="form.password" type="password" class="form-control border-dark" required>
+                        </div>
+
+                        <!-- Student Fields -->
+                        <div v-if="form.role === 'student'">
+                            <div class="mb-3">
+                                <label class="form-label">Full Name</label>
+                                <input v-model="form.name" type="text" class="form-control border-dark" required>
+                            </div>
+                            <div class="row mb-3">
+                                <div class="col">
+                                    <label class="form-label">Branch</label>
+                                    <input v-model="form.branch" type="text" class="form-control border-dark" required>
+                                </div>
+                                <div class="col">
+                                    <label class="form-label">CGPA</label>
+                                    <input v-model="form.cgpa" type="number" step="0.01" max="10" class="form-control border-dark" required>
+                                </div>
+                            </div>
+                            <div class="row mb-3">
+                                <div class="col">
+                                    <label class="form-label">Graduation Year</label>
+                                    <input v-model="form.year_of_graduation" type="number" class="form-control border-dark" required>
+                                </div>
+                                <div class="col">
+                                    <label class="form-label">Resume Link</label>
+                                    <input v-model="form.resume_link" type="url" class="form-control border-dark">
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Company Fields -->
+                        <div v-if="form.role === 'company'">
+                            <div class="mb-3">
+                                <label class="form-label">Company Name</label>
+                                <input v-model="form.company_name" type="text" class="form-control border-dark" required>
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label">HR Contact Email / Phone</label>
+                                <input v-model="form.hr_contact" type="text" class="form-control border-dark" required>
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label">Website</label>
+                                <input v-model="form.website" type="url" class="form-control border-dark">
+                            </div>
+                        </div>
+
+                        <button type="submit" class="btn btn-primary w-100 fw-bold">Register</button>
+                    </form>
+                    <div class="mt-3 text-center">
+                        <small>Already have an account? <router-link to="/login" class="text-decoration-none fw-bold text-primary">Login here</router-link></small>
+                    </div>
+                </div>
+            </div>
+        </div>
+    `,
+    setup() {
+        const form = reactive({
+            role: 'student', email: '', password: '',
+            name: '', branch: '', cgpa: '', year_of_graduation: '', resume_link: '',
+            company_name: '', hr_contact: '', website: ''
+        });
+        const error = ref('');
+        const success = ref('');
+
+        const register = async () => {
+            error.value = ''; success.value = '';
+            try {
+                const res = await axios.post('/api/auth/register', form);
+                success.value = "Registration successful! Please login.";
+            } catch (err) {
+                error.value = err.response?.data?.msg || 'Registration failed';
+            }
+        };
+
+        return { form, error, success, register };
+    }
 };
 
-const Profile = {
-  components: { StudentFields, CompanyFields },
-  setup() {
-    const form = ref(null);
-    onMounted(() => attempt(async () => { form.value = (await api('GET', '/auth/me')).profile; }));
-    const save = () => attempt(async () => { const r = await api('PUT', '/auth/me', form.value); me.name = r.name; localStorage.setItem('name', r.name); say(r.msg); });
-    return { form, save, me };
-  },
-  template: `<div class="wrap page"><h1>Your profile</h1><form v-if="form" class="card fields" style="max-width:640px" @submit.prevent="save"><StudentFields v-if="me.role === 'student'" :form="form" /><CompanyFields v-else :form="form" /><button class="btn">Save</button></form></div>`,
+// --- admin components ---
+const AdminDashboard = {
+    template: `
+        <div>
+            <h2 class="mb-4 text-dark font-weight-bold">Admin Dashboard</h2>
+            <div class="row mt-4">
+                <div class="col-md-4 mb-3">
+                    <div class="card bg-primary text-white h-100 shadow-sm border-0 feature-card position-relative">
+                        <div class="card-body text-center p-4">
+                            <h5 class="card-title fw-bold">Total Students</h5>
+                            <p class="card-text display-5 fw-bold mb-0 mt-2">{{ stats.total_students }}</p>
+                            <router-link to="/admin/students" class="stretched-link"></router-link>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-4 mb-3">
+                    <div class="card bg-success text-white h-100 shadow-sm border-0 feature-card position-relative">
+                        <div class="card-body text-center p-4">
+                            <h5 class="card-title fw-bold">Total Companies</h5>
+                            <p class="card-text display-5 fw-bold mb-0 mt-2">{{ stats.total_companies }}</p>
+                            <router-link to="/admin/companies" class="stretched-link"></router-link>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-4 mb-3">
+                    <div class="card bg-warning text-white h-100 shadow-sm border-0 feature-card position-relative">
+                        <div class="card-body text-center p-4">
+                            <h5 class="card-title fw-bold text-dark">Total Drives</h5>
+                            <p class="card-text display-5 fw-bold mb-0 mt-2 text-dark">{{ stats.total_drives }}</p>
+                             <router-link to="/admin/drives" class="stretched-link"></router-link>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <h3 class="mt-5 border-bottom pb-2 fw-bold text-secondary">Placement Statistics & Reports</h3>
+            <div class="row mt-4">
+                <div class="col-md-4 mb-3">
+                    <div class="card bg-info text-white h-100 shadow-sm border-0 feature-card">
+                        <div class="card-body text-center p-4">
+                            <h5 class="card-title fw-bold">Total Applications</h5>
+                            <p class="card-text display-5 fw-bold mb-0 mt-2">{{ stats.total_applications }}</p>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-4 mb-3">
+                    <div class="card bg-dark text-white h-100 shadow-sm border-0 feature-card">
+                        <div class="card-body text-center p-4">
+                            <h5 class="card-title fw-bold text-light">Students Shortlisted</h5>
+                            <p class="card-text display-5 fw-bold text-warning mb-0 mt-2">{{ stats.shortlisted_students }}</p>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-4 mb-3">
+                    <div class="card text-white h-100 shadow-sm border-0 feature-card" style="background: linear-gradient(135deg, #10b981 0%, #059669 100%);">
+                        <div class="card-body text-center p-4">
+                            <h5 class="card-title fw-bold text-light">Students Selected</h5>
+                            <p class="card-text display-5 fw-bold text-white mb-0 mt-2">{{ stats.selected_students }}</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    `,
+    setup() {
+        const stats = ref({ total_students: 0, total_companies: 0, total_drives: 0, total_applications: 0, shortlisted_students: 0, selected_students: 0 });
+        onMounted(async () => {
+            const res = await axios.get('/api/admin/dashboard');
+            stats.value = res.data;
+        });
+        return { stats };
+    }
 };
 
-/* Students */
+const AdminCompanies = {
+    template: `
+        <div>
+            <div class="d-flex justify-content-between align-items-center mb-4">
+                <h2 class="mb-0 text-dark font-weight-bold">Manage Companies</h2>
+                <router-link to="/admin/dashboard" class="btn btn-outline-secondary fw-bold">← Back to Dashboard</router-link>
+            </div>
+            <div class="mb-3 w-50">
+                <input type="text" class="form-control border-dark" placeholder="Search companies..." v-model="searchQuery" @input="load">
+            </div>
+            <table class="table table-bordered table-striped mt-3">
+                <thead class="table-dark">
+                    <tr>
+                        <th>ID</th>
+                        <th>Name</th>
+                        <th>Website</th>
+                        <th>HR Contact</th>
+                        <th>Status</th>
+                        <th>Active</th>
+                        <th>Action</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr v-for="c in companies" :key="c.id">
+                        <td>{{ c.id }}</td>
+                        <td>{{ c.company_name }}</td>
+                        <td>{{ c.website }}</td>
+                        <td>{{ c.hr_contact }}</td>
+                        <td>
+                            <span class="badge" :class="{'bg-warning': c.approval_status==='Pending', 'bg-success': c.approval_status==='Approved', 'bg-danger': c.approval_status==='Blacklisted'}">
+                                {{ c.approval_status }}
+                            </span>
+                        </td>
+                        <td>{{ c.active ? 'Yes' : 'No' }}</td>
+                        <td>
+                            <select class="form-select form-select-sm d-inline w-auto me-2" @change="updateStatus(c.id, $event.target.value)">
+                                <option disabled selected>Change Status</option>
+                                <option value="Approved">Approve</option>
+                                <option value="Pending">Pending</option>
+                                <option value="Blacklisted">Blacklist</option>
+                            </select>
+                            <button class="btn btn-sm" :class="c.active ? 'btn-outline-danger' : 'btn-outline-success'" @click="toggleActive(c.user_id, c.active)">
+                                {{ c.active ? 'Deactivate' : 'Activate' }}
+                            </button>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    `,
+    setup() {
+        const companies = ref([]);
+        const searchQuery = ref('');
+        const load = async () => {
+            const res = await axios.get('/api/admin/companies', { params: { search: searchQuery.value } });
+            companies.value = res.data;
+        };
+        onMounted(load);
+
+        const updateStatus = async (id, status) => {
+            await axios.put(`/api/admin/companies/${id}/status`, { status });
+            load();
+        };
+
+        const toggleActive = async (userId, current) => {
+            await axios.put(`/api/admin/users/${userId}/active`, { active: !current });
+            load();
+        };
+
+        return { companies, updateStatus, toggleActive, searchQuery, load };
+    }
+};
+
+const AdminStudents = {
+    template: `
+        <div>
+            <div class="d-flex justify-content-between align-items-center mb-4">
+                <h2 class="mb-0 text-dark font-weight-bold">Manage Students</h2>
+                <router-link to="/admin/dashboard" class="btn btn-outline-secondary fw-bold">← Back to Dashboard</router-link>
+            </div>
+            <div class="mb-3 w-50">
+                <input type="text" class="form-control border-dark" placeholder="Search students..." v-model="searchQuery" @input="load">
+            </div>
+            <table class="table table-bordered table-striped mt-3">
+                <thead class="table-dark">
+                    <tr>
+                        <th>ID</th>
+                        <th>Name</th>
+                        <th>Branch</th>
+                        <th>CGPA</th>
+                        <th>Graduation</th>
+                        <th>Active</th>
+                        <th>Action</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr v-for="s in students" :key="s.id">
+                        <td>{{ s.id }}</td>
+                        <td>{{ s.name }}</td>
+                        <td>{{ s.branch }}</td>
+                        <td>{{ s.cgpa }}</td>
+                        <td>{{ s.year_of_graduation }}</td>
+                        <td>{{ s.active ? 'Yes' : 'No' }}</td>
+                        <td>
+                            <button class="btn btn-sm" :class="s.active ? 'btn-outline-danger' : 'btn-outline-success'" @click="toggleActive(s.user_id, s.active)">
+                                {{ s.active ? 'Deactivate' : 'Activate' }}
+                            </button>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    `,
+    setup() {
+        const students = ref([]);
+        const searchQuery = ref('');
+        const load = async () => {
+            const res = await axios.get('/api/admin/students', { params: { search: searchQuery.value } });
+            students.value = res.data;
+        };
+        onMounted(load);
+
+        const toggleActive = async (userId, current) => {
+            await axios.put(`/api/admin/users/${userId}/active`, { active: !current });
+            load();
+        };
+
+        return { students, toggleActive, searchQuery, load };
+    }
+};
+
+const AdminDrives = {
+    template: `
+        <div>
+            <div class="d-flex justify-content-between align-items-center mb-4">
+                <h2 class="mb-0 text-dark font-weight-bold">Manage Placement Drives</h2>
+                <router-link to="/admin/dashboard" class="btn btn-outline-secondary fw-bold">← Back to Dashboard</router-link>
+            </div>
+            <div class="mb-3 mt-3 w-50">
+                <input type="text" class="form-control border-dark" placeholder="Search drives by name or company..." v-model="searchQuery" @input="load">
+            </div>
+            <table class="table table-bordered table-striped mt-3">
+                <thead class="table-dark">
+                    <tr>
+                        <th>ID</th>
+                        <th>Company</th>
+                        <th>Job Title</th>
+                        <th>Deadline</th>
+                        <th>Status</th>
+                        <th>Action</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr v-for="d in drives" :key="d.id">
+                        <td>{{ d.id }}</td>
+                        <td>{{ d.company_name }}</td>
+                        <td>{{ d.job_title }}</td>
+                        <td>{{ new Date(d.application_deadline).toLocaleString() }}</td>
+                        <td>
+                            <span class="badge" :class="{'bg-warning': d.status==='Pending', 'bg-success': d.status==='Approved', 'bg-secondary': d.status==='Closed', 'bg-danger': d.status==='Rejected'}">
+                                {{ d.status }}
+                            </span>
+                        </td>
+                        <td>
+                            <select class="form-select form-select-sm d-inline w-auto" @change="updateStatus(d.id, $event.target.value)">
+                                <option disabled selected>Change Status</option>
+                                <option value="Approved">Approve</option>
+                                <option value="Pending">Pending</option>
+                                <option value="Closed">Close</option>
+                                <option value="Rejected">Reject</option>
+                            </select>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    `,
+    setup() {
+        const drives = ref([]);
+        const searchQuery = ref('');
+        const load = async () => {
+            const res = await axios.get('/api/admin/drives', { params: { search: searchQuery.value } });
+            drives.value = res.data;
+        };
+        onMounted(load);
+
+        const updateStatus = async (id, status) => {
+            await axios.put(`/api/admin/drives/${id}/status`, { status });
+            load();
+        };
+
+        return { drives, updateStatus, searchQuery, load };
+    }
+};
+
+// --- student components ---
+const StudentDashboard = {
+    template: `
+        <div>
+            <h2 class="mb-4 text-dark font-weight-bold">Student Dashboard</h2>
+            <div class="row mt-4">
+                <div class="col-md-4 mb-4">
+                   <div class="card h-100 shadow-sm border-0 feature-card position-relative">
+                        <div class="card-body p-4">
+                            <h5 class="card-title fw-bold mb-3"><router-link to="/student/drives" class="text-primary text-decoration-none stretched-link">View Approved Placement Drives</router-link></h5>
+                            <p class="card-text text-muted small">Check and apply for upcoming placement drives by top tech companies.</p>
+                        </div>
+                   </div>
+                </div>
+                <div class="col-md-4 mb-4">
+                   <div class="card h-100 shadow-sm border-0 feature-card position-relative">
+                        <div class="card-body p-4">
+                            <h5 class="card-title fw-bold mb-3"><router-link to="/student/applications" class="text-info text-decoration-none stretched-link">View Placement History</router-link></h5>
+                            <p class="card-text text-muted small">Track your application statuses and see your placement history.</p>
+                        </div>
+                   </div>
+                </div>
+                <div class="col-md-4 mb-4">
+                   <div class="card h-100 shadow-sm border-0 border-top border-primary border-4">
+                        <div class="card-body p-4">
+                            <h5 class="card-title fw-bold text-dark mb-3">Your Profile Stats</h5>
+                            <div class="bg-light p-3 rounded mb-3">
+                                <p class="mb-1 small"><strong>Name:</strong> {{ profileForm.name || 'Not set' }}</p>
+                                <p class="mb-1 small"><strong>Branch:</strong> {{ profileForm.branch || 'Not set' }}</p>
+                                <p class="mb-1 small"><strong>CGPA:</strong> {{ profileForm.cgpa ? parseFloat(profileForm.cgpa).toFixed(2) : 'Not set' }}</p>
+                                <p class="mb-0 small"><strong>Resume:</strong> 
+                                    <a v-if="profileForm.resume_link" :href="profileForm.resume_link" target="_blank" class="fw-bold text-primary text-decoration-none ms-1">View Document ↗</a>
+                                    <span v-else class="text-danger ms-1">Missing Link!</span>
+                                </p>
+                            </div>
+                            <button class="btn btn-outline-primary btn-sm w-100 shadow-none fw-bold" @click="showProfileForm = !showProfileForm">
+                                <span v-if="!showProfileForm">Edit Profile</span>
+                                <span v-else>Cancel Editing</span>
+                            </button>
+                        </div>
+                   </div>
+                </div>
+            </div>
+            
+            <transition name="fade">
+                <div class="card p-4 mt-2 shadow-sm border-0 bg-light" v-if="showProfileForm">
+                    <h5 class="fw-bold mb-3">Edit Profile Settings</h5>
+                    <form @submit.prevent="updateProfile">
+                        <div class="row">
+                            <div class="col-md-6 mb-3">
+                                <label class="text-muted small">Full Name</label>
+                                <input v-model="profileForm.name" class="form-control form-control-sm" required>
+                            </div>
+                            <div class="col-md-6 mb-3">
+                                <label class="text-muted small">Engineering Branch</label>
+                                <input v-model="profileForm.branch" class="form-control form-control-sm" placeholder="e.g. CSE, ECE" required>
+                            </div>
+                        </div>
+                        <div class="row">
+                            <div class="col-md-4 mb-3">
+                                <label class="text-muted small">Current CGPA</label>
+                                <input v-model="profileForm.cgpa" type="number" step="0.1" class="form-control form-control-sm" required>
+                            </div>
+                            <div class="col-md-4 mb-3">
+                                <label class="text-muted small">Graduation Year</label>
+                                <input v-model="profileForm.year_of_graduation" type="number" class="form-control form-control-sm" required>
+                            </div>
+                            <div class="col-md-4 mb-3">
+                                <label class="text-muted small">CV/Resume URL</label>
+                                <input v-model="profileForm.resume_link" type="url" class="form-control form-control-sm" placeholder="https://drive.google.com/...">
+                            </div>
+                        </div>
+                        <div class="text-end mt-2">
+                             <button type="submit" class="btn btn-primary px-4 fw-bold shadow-sm">Save Profile Changes</button>
+                        </div>
+                    </form>
+                </div>
+            </transition>
+
+            <div class="row mt-4">
+                <div class="col-md-12">
+                     <div class="card shadow-sm border-0 feature-card mb-4" style="cursor: pointer" @click="exportCSV">
+                          <div class="card-body p-4 d-flex justify-content-between align-items-center">
+                              <div>
+                                 <h5 class="fw-bold text-dark mb-1">Export Application History</h5>
+                                 <p class="text-muted small mb-0">Generate and download a comprehensive CSV spreadsheet containing your entire placement drive application records and current statuses.</p>
+                              </div>
+                              <button class="btn btn-light border-secondary btn-lg shadow-sm text-primary">
+                                  Export CSV ⬇️
+                              </button>
+                          </div>
+                     </div>
+                     <div v-if="exportMsg" class="alert alert-success shadow-sm mt-2 border-0 fw-bold">{{ exportMsg }}</div>
+                </div>
+            </div>
+        </div>
+    `,
+    setup() {
+        const exportMsg = ref('');
+        const showProfileForm = ref(false);
+        const profileForm = reactive({ name: '', branch: '', cgpa: '', year_of_graduation: '', resume_link: '' });
+
+        onMounted(async () => {
+            const res = await axios.get('/api/auth/me');
+            if (res.data.student_profile) {
+                Object.assign(profileForm, res.data.student_profile);
+            }
+        });
+
+        const updateProfile = async () => {
+            try {
+                await axios.put('/api/student/profile', profileForm);
+                alert('Profile updated successfully!');
+                showProfileForm.value = false;
+            } catch (e) {
+                alert('Error updating profile');
+            }
+        };
+
+        const exportCSV = async () => {
+            try {
+                exportMsg.value = 'Starting CSV Export...';
+                const res = await axios.post('/api/student/export-csv');
+                const taskId = res.data.task_id;
+                exportMsg.value = `Task started. Generating your file...`;
+
+                // Poll for status
+                const interval = setInterval(async () => {
+                    const statusRes = await axios.get(`/api/task-status/${taskId}`);
+                    if (statusRes.data.state === 'SUCCESS') {
+                        clearInterval(interval);
+                        exportMsg.value = 'Export Complete! ';
+                        // Create a download link
+                        const downloadLink = document.createElement('a');
+                        downloadLink.href = '/static/' + statusRes.data.result.split('/').pop();
+                        downloadLink.innerText = 'Click here to Download CSV';
+                        downloadLink.className = 'btn btn-sm btn-success mt-2 ms-2';
+                        downloadLink.download = statusRes.data.result.split('/').pop();
+
+                        // Let's add the button to the UI by appending it into the message container or just triggering it
+                        document.body.appendChild(downloadLink);
+                        downloadLink.click();
+                        document.body.removeChild(downloadLink);
+
+                        exportMsg.value = 'Export Complete! File downloaded successfully.';
+                    } else if (statusRes.data.state === 'FAILURE') {
+                        clearInterval(interval);
+                        exportMsg.value = 'Failed to generate CSV file.';
+                    }
+                }, 2000);
+            } catch (e) {
+                exportMsg.value = 'Failed to start export task';
+            }
+        };
+        return { exportCSV, exportMsg, showProfileForm, profileForm, updateProfile };
+    }
+};
+
 const StudentDrives = {
-  components: { Notice },
-  setup() {
-    const drives = ref(null), q = ref(''), fresh = ref(0);
-    const load = () => attempt(async () => { drives.value = await api('GET', '/student/drives'); });
-    onMounted(load);
-    const shown = computed(() => (drives.value || []).filter(d => `${d.job_title} ${d.company_name}`.toLowerCase().includes(q.value.trim().toLowerCase())).sort((a, b) => !!a.reasons.length - !!b.reasons.length));
-    const apply = d => attempt(async () => { await api('POST', `/student/drives/${d.id}/apply`); fresh.value = d.id; d.applied = true; say(`Applied to ${d.company_name}.`); });
-    return { drives, q, shown, apply, fresh, open: computed(() => (drives.value || []).filter(d => !d.reasons.length && !d.applied).length) };
-  },
-  template: `<section class="felt" style="min-height:70vh"><div class="wrap page" v-if="drives"><div class="head"><h1>{{ open }} {{ open === 1 ? 'job' : 'jobs' }} you can apply for</h1><div style="width:min(300px,100%)"><label for="q">Search jobs</label><input id="q" type="search" v-model="q"></div></div>
-    <div class="board" style="padding-top:14px"><Notice v-for="d in shown" :key="d.id" :d="d" :n="d.id">
-      <span v-if="d.applied" class="stamp" :class="{ fresh: fresh === d.id }">Applied</span>
-      <div v-else-if="d.reasons.length" class="why"><strong>You can't apply</strong><ul><li v-for="r in d.reasons">{{ r }}</li></ul></div>
-      <button v-else class="btn" @click="apply(d)">Apply</button></Notice></div>
-    <p v-if="!shown.length">{{ q ? 'No jobs match that search.' : 'No jobs are open right now.' }}</p></div></section>`,
-};
+    template: `
+        <div>
+            <div class="d-flex justify-content-between align-items-center mb-4">
+                <h2 class="mb-0 text-dark font-weight-bold">Placement Drives</h2>
+                <router-link to="/student/dashboard" class="btn btn-outline-secondary fw-bold">← Back to Dashboard</router-link>
+            </div>
+            <div class="mb-4 mt-3 w-50">
+                <input type="text" class="form-control border-dark" placeholder="Search by Job Title or Company..." v-model="searchQuery" @input="load">
+            </div>
+            <div class="row mt-3">
+                <div class="col-md-4 mb-4" v-for="d in drives" :key="d.id">
+                    <div class="card h-100 shadow-sm border-0" :class="{'bg-light': !d.eligible}">
+                        <div class="card-header bg-primary text-white">
+                            <h5 class="mb-0">{{ d.job_title }}</h5>
+                        </div>
+                        <div class="card-body">
+                            <h6 class="card-subtitle mb-2 text-muted">{{ d.company_name }}</h6>
+                            <p class="card-text small">{{ d.job_description.substring(0, 100) }}...</p>
+                            <ul class="list-unstyled small">
+                                <li><strong>Branches:</strong> {{ d.branch_eligibility }}</li>
+                                <li><strong>Min CGPA:</strong> {{ d.min_cgpa }}</li>
+                                <li><strong>Grad Year:</strong> {{ d.year_eligibility }}</li>
+                                <li><strong>Deadline:</strong> {{ new Date(d.application_deadline).toLocaleDateString() }}</li>
+                            </ul>
+                        </div>
+                        <div class="card-footer bg-white border-0 text-center">
+                            <div v-if="!d.eligible" class="text-danger small fw-bold">Not Eligible</div>
+                            <div v-else-if="d.applied" class="text-success small fw-bold">Applied</div>
+                            <button v-else class="btn btn-primary btn-sm w-100" @click="apply(d.id)">Apply Now</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    `,
+    setup() {
+        const drives = ref([]);
+        const searchQuery = ref('');
+        const load = async () => {
+            const res = await axios.get('/api/student/drives', { params: { search: searchQuery.value } });
+            drives.value = res.data;
+        };
+        onMounted(load);
 
-const Letter = {
-  props: ['a', 'company', 'job'],
-  template: `<div class="letter"><h2>{{ company }}</h2><p>Dear {{ a.student_name }},</p><p>We're pleased to offer you the job of {{ job }}.</p><p><strong>Salary:</strong> {{ a.offer_salary }}<br><strong>Joining:</strong> {{ a.offer_joining }}</p><p>Please sign and return this letter to accept.</p><p>Hiring team, {{ company }}</p></div>`,
-};
+        const apply = async (id) => {
+            try {
+                await axios.post(`/api/student/drives/${id}/apply`);
+                alert('Applied successfully!');
+                load();
+            } catch (e) {
+                alert(e.response?.data?.msg || 'Error applying');
+            }
+        };
 
-const StudentApplications = {
-  components: { Letter },
-  setup() {
-    const apps = ref(null), open = ref(null), dialog = ref(null);
-    onMounted(() => attempt(async () => { apps.value = await api('GET', '/student/applications'); }));
-    const stops = a => {
-      const got = { Applied: 1, Shortlisted: a.interview_date ? 3 : 2, Selected: 4, Rejected: 1 }[a.status], no = a.status === 'Rejected';
-      return [['Applied', day(a.application_date)], ['Shortlisted', ''], ['Interview', a.interview_date ? when(a.interview_date) : ''], [no ? 'Not selected' : a.status === 'Selected' ? 'Selected' : 'Result', '']]
-        .map(([label, note], i) => ({ label, note, done: i < got, pass: i < got - 1, no: no && i === 3 }));
-    };
-    const csv = () => attempt(async () => {
-      const res = await send('GET', '/student/applications.csv'); if (!res.ok) throw new Error('The file could not be made.');
-      const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(await res.blob()), download: 'applications.csv' }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-    });
-    const show = async a => { open.value = a; await nextTick(); dialog.value.showModal(); };
-    return { apps, stops, csv, open, dialog, show, soon: a => a.interview_link && new Date(a.interview_date) > Date.now(), print: () => window.print() };
-  },
-  template: `<div class="wrap page" v-if="apps"><div class="head"><h1>Your applications</h1><button v-if="apps.length" class="btn line" @click="csv">Download as CSV</button></div>
-    <div class="card" v-if="apps.length"><article class="track" v-for="a in apps" :key="a.application_id"><div><h3>{{ a.job_title }}</h3><p class="soft">{{ a.company_name }}</p>
-      <div class="row" style="margin-top:9px"><a v-if="soon(a)" class="btn small" :href="a.interview_link" target="_blank" rel="noopener">Join interview</a><button v-if="a.offer_salary" class="btn small" @click="show(a)">Read your offer</button></div></div>
-      <ol class="stops"><li v-for="(s, i) in stops(a)" :class="{ done: s.done || s.no, pass: s.pass, no: s.no }" :style="{ '--i': i }">{{ s.label }}<small v-if="s.note">{{ s.note }}</small></li></ol></article></div>
-    <p v-else class="card">You haven't applied for anything yet. <router-link to="/student/drives">See the jobs</router-link></p>
-    <dialog ref="dialog" @click.self="dialog.close()"><template v-if="open"><Letter :a="open" :company="open.company_name" :job="open.job_title" /><div class="row" style="margin-top:18px"><button class="btn" @click="print">Print</button><button class="link" @click="dialog.close()">Close</button></div></template></dialog></div>`,
-};
-
-/* Companies */
-const LANES = [['Applied', '--blue', 'Applied'], ['Shortlisted', '--yellow', 'Shortlisted'], ['Selected', '--green', 'Selected'], ['Rejected', '--pink', 'Turned down']];
-const CompanyDrives = {
-  setup() {
-    const drives = ref(null);
-    onMounted(() => attempt(async () => { drives.value = await api('GET', '/company/drives'); }));
-    return { drives, LANES, left, total: d => Object.values(d.counts).reduce((a, b) => a + b, 0), me };
-  },
-  template: `<div class="wrap page" v-if="drives"><div class="head"><h1>Jobs at {{ me.name }}</h1><router-link class="btn" to="/company/new">Post a job</router-link></div>
-    <article v-for="d in drives" :key="d.id" class="card drive"><div><h2><router-link :to="'/company/drives/' + d.id + '/applications'">{{ d.job_title }}</router-link></h2><p class="soft" style="margin-top:5px">{{ d.status === 'Closed' ? 'Closed' : left(d.application_deadline) }}</p></div>
-      <div><template v-if="total(d)"><div class="bar num" aria-hidden="true"><template v-for="[s, c] in LANES"><span v-if="d.counts[s]" :style="{ flex: d.counts[s], background: 'var(' + c + ')' }">{{ d.counts[s] }}</span></template></div><div class="keys"><template v-for="[s, c, label] in LANES"><span v-if="d.counts[s]"><i :style="{ background: 'var(' + c + ')' }"></i>{{ d.counts[s] }} {{ label.toLowerCase() }}</span></template></div></template><p v-else class="soft">{{ d.status === 'Pending' ? 'Students will see this once the placement office approves it.' : 'Nobody has applied yet.' }}</p></div>
-      <span class="tag" :class="d.status">{{ d.status === 'Approved' ? 'Open' : d.status === 'Pending' ? 'Waiting for approval' : d.status }}</span></article>
-    <p v-if="!drives.length" class="card">You haven't posted any jobs yet.</p></div>`,
-};
-
-const NewDrive = {
-  components: { Notice },
-  setup() {
-    const form = reactive({ job_title: '', job_description: '', branch_eligibility: 'CSE, Data Science', min_cgpa: 7.5, year_eligibility: new Date().getFullYear() + (new Date().getMonth() > 5 ? 1 : 0), application_deadline: localInput(new Date(Date.now() + 14 * 864e5)) });
-    const reach = ref(null), error = ref('');
-    let timer;
-    const count = () => { clearTimeout(timer); timer = setTimeout(async () => { try { reach.value = await api('POST', '/company/reach', form); } catch { reach.value = null; } }, 180); };
-    watch(() => [form.branch_eligibility, form.min_cgpa, form.year_eligibility], count, { immediate: true });
-    const preview = computed(() => ({ ...form, company_name: me.name, branches: form.branch_eligibility.split(',').map(s => s.trim()).filter(Boolean), application_deadline: form.application_deadline }));
-    const go = async () => { error.value = ''; try { const r = await api('POST', '/company/drives', { ...form, application_deadline: new Date(form.application_deadline).toISOString() }); say(r.msg); router.push('/company/drives'); } catch (e) { error.value = e.message; } };
-    return { form, reach, preview, go, error };
-  },
-  template: `<div class="wrap page"><h1>Post a job</h1><div class="maker"><form class="card fields" @submit.prevent="go"><p v-if="error" class="oops" role="alert">{{ error }}</p>
-      <div><label for="t">Job title</label><input id="t" v-model="form.job_title" maxlength="80" required></div><div><label for="d">What the job is</label><textarea id="d" rows="4" v-model="form.job_description" required></textarea></div>
-      <div><label for="b">Branches, separated by commas, or Any</label><input id="b" v-model="form.branch_eligibility" required></div>
-      <div class="two"><div><label for="c">Lowest CGPA</label><input id="c" type="number" min="0" max="10" step="0.1" v-model.number="form.min_cgpa" required></div><div><label for="y">Graduation year</label><input id="y" type="number" v-model.number="form.year_eligibility" required></div></div>
-      <div><label for="dl">Deadline</label><input id="dl" type="datetime-local" v-model="form.application_deadline" required></div><button class="btn">Send for approval</button></form>
-    <div class="felt"><Notice :d="preview" :n="0" /><p class="reach" aria-live="polite">{{ reach ? reach.eligible + ' of ' + reach.total + ' students could apply' : '' }}</p></div></div></div>`,
-};
-
-/* Remember where cards are, let Vue move them, then slide each from its old place. */
-async function slide(change) {
-  const spots = new Map([...document.querySelectorAll('[data-card]')].map(e => [e.dataset.card, e.getBoundingClientRect()]));
-  change(); await nextTick();
-  if (calm) return;
-  document.querySelectorAll('[data-card]').forEach(e => {
-    const a = spots.get(e.dataset.card), b = e.getBoundingClientRect();
-    if (!a || (Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1)) return;
-    e.animate([{ transform: `translate(${a.x - b.x}px, ${a.y - b.y}px) rotate(-3deg)`, zIndex: 5 }, { transform: 'none', zIndex: 5 }], { duration: 420, easing: 'cubic-bezier(.2,.9,.3,1.15)' });
-  });
+        return { drives, apply, searchQuery, load };
+    }
 }
 
-const HiringBoard = {
-  components: { Letter },
-  setup() {
-    const route = useRoute(), drive = ref(null), apps = ref([]), over = ref(''), held = ref(null), open = ref(null), mode = ref(''), dialog = ref(null), error = ref('');
-    const form = reactive({ interview_date: '', interview_link: '', salary: '', joining_date: '' });
-    onMounted(() => attempt(async () => { const r = await api('GET', `/company/drives/${route.params.id}/applications`); drive.value = r.drive; apps.value = r.applications; }));
-    const move = async (a, status) => {
-      if (!a || a.status === status) return;
-      const before = a.status; await slide(() => { a.status = status; });
-      try { Object.assign(a, await api('PUT', `/company/applications/${a.application_id}/status`, { status })); } catch (e) { slide(() => { a.status = before; }); say(e.message); }
-    };
-    const drop = lane => { move(held.value, lane); held.value = null; over.value = ''; };
-    const show = async (a, m) => {
-      const next = new Date(Date.now() + 2 * 864e5); next.setHours(11, 0, 0, 0);
-      open.value = a; mode.value = m; error.value = '';
-      Object.assign(form, { interview_date: localInput(a.interview_date ? new Date(a.interview_date) : next), interview_link: a.interview_link || '', salary: a.offer_salary || '', joining_date: a.offer_joining || '' });
-      await nextTick(); dialog.value.showModal();
-    };
-    const save = async () => {
-      const a = open.value, url = `/company/applications/${a.application_id}`; error.value = '';
-      try {
-        if (mode.value === 'interview') { Object.assign(a, await api('PUT', `${url}/interview`, { interview_date: new Date(form.interview_date).toISOString(), interview_link: form.interview_link })); dialog.value.close(); say(`Interview booked with ${a.student_name}.`); }
-        else { Object.assign(a, await api('POST', `${url}/offer`, form)); mode.value = 'letter'; }
-      } catch (e) { error.value = e.message; }
-    };
-    const lane = s => apps.value.filter(a => a.status === s).sort((x, y) => y.cgpa - x.cgpa);
-    return { drive, apps, LANES, lane, move, drop, over, held, open, mode, dialog, show, save, form, error, when, print: () => window.print() };
-  },
-  template: `<div class="wrap page" v-if="drive"><div><router-link to="/company/drives">All jobs</router-link><h1 style="margin-top:9px">{{ drive.job_title }}</h1><p class="soft" style="margin-top:8px">{{ apps.length ? 'Drag a student to the next stage, or use the buttons on their card.' : 'Nobody has applied yet.' }}</p></div>
-    <div class="lanes"><section v-for="[s, c, label] in LANES" :key="s" class="lane felt" :class="{ over: over === s }" @dragover.prevent="over = s" @dragleave.self="over = ''" @drop.prevent="drop(s)"><h2>{{ label }}<span class="num">{{ lane(s).length }}</span></h2>
-      <div class="stack"><article v-for="a in lane(s)" :key="a.application_id" :data-card="a.application_id" class="person" :class="{ lift: held === a }" :style="{ '--paper': 'var(' + c + ')' }" draggable="true" @dragstart="$event.dataTransfer.setData('text', a.student_name); held = a" @dragend="held = null; over = ''"><span class="pin"></span>
-        <h3>{{ a.student_name }}</h3><p>{{ a.branch }}, <span class="num">{{ a.cgpa }}</span></p><p class="when" v-if="a.interview_date && s === 'Shortlisted'">{{ when(a.interview_date) }}</p><p class="when" v-if="a.offer_salary">Offered {{ a.offer_salary }}</p>
-        <div class="acts"><button v-if="s === 'Applied'" class="link" @click="move(a, 'Shortlisted')">Shortlist</button><button v-if="s === 'Shortlisted'" class="link" @click="show(a, 'interview')">{{ a.interview_date ? 'Change interview' : 'Book interview' }}</button><button v-if="s === 'Shortlisted'" class="link" @click="move(a, 'Selected')">Select</button><button v-if="s === 'Selected'" class="link" @click="show(a, a.offer_salary ? 'letter' : 'offer')">{{ a.offer_salary ? 'See offer' : 'Write offer' }}</button><button v-if="s === 'Applied' || s === 'Shortlisted'" class="link" @click="move(a, 'Rejected')">Turn down</button><button v-if="s === 'Rejected'" class="link" @click="move(a, 'Applied')">Reconsider</button><a v-if="a.resume_link" class="link" :href="a.resume_link" target="_blank" rel="noopener">Resume</a></div></article></div></section></div>
-    <dialog ref="dialog" @click.self="dialog.close()"><template v-if="open"><form v-if="mode !== 'letter'" class="fields" @submit.prevent="save"><h2>{{ mode === 'interview' ? 'Interview with' : 'Offer for' }} {{ open.student_name }}</h2><p v-if="error" class="oops" role="alert">{{ error }}</p>
-        <template v-if="mode === 'interview'"><div><label for="iw">When</label><input id="iw" type="datetime-local" v-model="form.interview_date" required></div><div><label for="il">Meeting link</label><input id="il" type="url" v-model="form.interview_link" placeholder="https://"></div></template>
-        <template v-else><div><label for="os">Salary</label><input id="os" v-model="form.salary" placeholder="₹12 lakh a year" required></div><div><label for="oj">Joining date</label><input id="oj" v-model="form.joining_date" placeholder="1 July 2027" required></div></template>
-        <div class="row"><button class="btn">{{ mode === 'interview' ? 'Book it' : 'Send offer' }}</button><button type="button" class="link" @click="dialog.close()">Cancel</button></div></form>
-      <template v-else><Letter :a="open" :company="drive.company_name" :job="drive.job_title" /><div class="row" style="margin-top:18px"><button class="btn" @click="print">Print</button><button class="link" @click="mode = 'offer'">Change</button><button class="link" @click="dialog.close()">Close</button></div></template></template></dialog></div>`,
+const StudentApplications = {
+    template: `
+        <div>
+            <div class="d-flex justify-content-between align-items-center mb-4">
+                <h2 class="mb-0 text-dark font-weight-bold">My Applications</h2>
+                <router-link to="/student/dashboard" class="btn btn-outline-secondary fw-bold">← Back to Dashboard</router-link>
+            </div>
+            <table class="table table-bordered mt-3">
+                <thead class="table-dark">
+                    <tr>
+                        <th>Company</th>
+                        <th>Job Title</th>
+                        <th>Application Date</th>
+                        <th>Status</th>
+                        <th>Interview Details</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr v-for="a in apps" :key="a.id">
+                        <td>{{ a.company_name }}</td>
+                        <td>{{ a.job_title }}</td>
+                        <td>{{ new Date(a.application_date).toLocaleString() }}</td>
+                        <td>
+                            <span class="badge" :class="{'bg-primary': a.status==='Applied', 'bg-info': a.status==='Shortlisted', 'bg-success': a.status==='Selected', 'bg-danger': a.status==='Rejected'}">
+                                {{ a.status }}
+                            </span>
+                        </td>
+                        <td>
+                            <div v-if="a.interview_date" class="small">
+                                <strong>Date:</strong> {{ new Date(a.interview_date).toLocaleString() }}<br>
+                                <a :href="a.interview_link" target="_blank" v-if="a.interview_link" class="btn btn-outline-primary btn-sm mt-1">Join Interview</a>
+                            </div>
+                            <span v-else class="text-muted small">Not scheduled</span>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    `,
+    setup() {
+        const apps = ref([]);
+        onMounted(async () => {
+            const res = await axios.get('/api/student/applications');
+            apps.value = res.data;
+        });
+        return { apps };
+    }
+}
+
+// --- company components ---
+const CompanyDashboard = {
+    template: `
+        <div>
+            <h2 class="mb-4 text-dark font-weight-bold">Company Dashboard</h2>
+            <div class="row mt-4">
+                <div class="col-md-6 mb-4">
+                   <div class="card h-100 shadow-sm border-0 feature-card position-relative">
+                        <div class="card-body p-4 text-center">
+                            <h5 class="card-title fw-bold mb-3"><router-link to="/company/drives" class="text-primary text-decoration-none stretched-link">Manage Placement Drives</router-link></h5>
+                            <p class="card-text text-muted small">Post new drives, review student applications, schedule interviews, and issue offer letters.</p>
+                        </div>
+                   </div>
+                </div>
+                <div class="col-md-6 mb-4">
+                   <div class="card h-100 shadow-sm border-0 border-top border-info border-4">
+                        <div class="card-body p-4">
+                            <h5 class="card-title fw-bold text-dark mb-3">Company Profile</h5>
+                            <div class="bg-light p-3 rounded mb-3">
+                                <p class="mb-1 small"><strong>Company Name:</strong> {{ profileForm.company_name || 'Not set' }}</p>
+                                <p class="mb-1 small"><strong>HR Contact:</strong> {{ profileForm.hr_contact || 'Not set' }}</p>
+                                <p class="mb-0 small"><strong>Website:</strong> 
+                                    <a v-if="profileForm.website" :href="profileForm.website" target="_blank" class="fw-bold text-info text-decoration-none ms-1">{{ profileForm.website }} ↗</a>
+                                    <span v-else class="text-danger ms-1">Not set</span>
+                                </p>
+                            </div>
+                            <button class="btn btn-outline-info btn-sm w-100 shadow-none fw-bold" @click="showProfileForm = !showProfileForm">
+                                <span v-if="!showProfileForm">Edit Profile</span>
+                                <span v-else>Cancel Editing</span>
+                            </button>
+                        </div>
+                   </div>
+                </div>
+            </div>
+
+            <transition name="fade">
+                <div class="card p-4 mt-2 shadow-sm border-0 bg-light" v-if="showProfileForm">
+                    <h5 class="fw-bold mb-3">Edit Profile Settings</h5>
+                    <form @submit.prevent="updateProfile">
+                        <div class="row">
+                            <div class="col-md-6 mb-3">
+                                <label class="text-muted small">Company Name</label>
+                                <input v-model="profileForm.company_name" class="form-control form-control-sm" required>
+                            </div>
+                            <div class="col-md-6 mb-3">
+                                <label class="text-muted small">HR Contact Email/Phone</label>
+                                <input v-model="profileForm.hr_contact" class="form-control form-control-sm" required>
+                            </div>
+                        </div>
+                        <div class="row">
+                            <div class="col-md-12 mb-3">
+                                <label class="text-muted small">Company Website URL</label>
+                                <input v-model="profileForm.website" type="url" class="form-control form-control-sm" placeholder="https://www.example.com">
+                            </div>
+                        </div>
+                        <div class="text-end mt-2">
+                             <button type="submit" class="btn btn-primary px-4 fw-bold shadow-sm">Save Profile Changes</button>
+                        </div>
+                    </form>
+                </div>
+            </transition>
+        </div>
+    `,
+    setup() {
+        const showProfileForm = ref(false);
+        const profileForm = reactive({ company_name: '', hr_contact: '', website: '' });
+
+        onMounted(async () => {
+            const res = await axios.get('/api/auth/me');
+            if (res.data.company_profile) {
+                Object.assign(profileForm, res.data.company_profile);
+            }
+        });
+
+        const updateProfile = async () => {
+            try {
+                await axios.put('/api/company/profile', profileForm);
+                alert('Profile updated successfully!');
+                showProfileForm.value = false;
+            } catch (e) {
+                alert('Error updating profile');
+            }
+        };
+
+        return { showProfileForm, profileForm, updateProfile };
+    }
 };
 
-/* Placement office */
-const Admin = {
-  setup() {
-    const stats = ref(null), companies = ref([]), students = ref([]), drives = ref([]), tab = ref('students'), q = ref('');
-    const load = () => attempt(async () => { [stats.value, companies.value, students.value, drives.value] = await Promise.all(['dashboard', 'companies', 'students', 'drives'].map(x => api('GET', `/admin/${x}`))); });
-    onMounted(load);
-    const queue = computed(() => [...companies.value.filter(c => c.approval_status === 'Pending').map(c => ({ kind: 'companies', id: c.id, title: c.company_name, about: 'New company', more: c.website.replace(/^https?:\/\//, "") })),
-      ...drives.value.filter(d => d.status === 'Pending').map(d => ({ kind: 'drives', id: d.id, title: d.job_title, about: d.company_name, more: `${d.min_cgpa} CGPA, ${d.branches.join(', ')}` }))]);
-    const set = (kind, id, status) => attempt(async () => { await api('PUT', `/admin/${kind}/${id}/status`, { status }); await load(); });
-    const active = u => attempt(async () => { await api('PUT', `/admin/users/${u.user_id}/active`, { active: !u.active }); await load(); });
-    const find = (list, keys) => list.filter(x => keys.some(k => String(x[k]).toLowerCase().includes(q.value.trim().toLowerCase())));
-    const steps = computed(() => stats.value && [['total_students', 'students'], ['applied_students', 'applied somewhere'], ['shortlisted_students', 'were shortlisted'], ['selected_students', 'have been placed']].map(([k, label]) => ({ n: stats.value[k], label, v: stats.value[k] / (stats.value.total_students || 1) * 100 })));
-    return { stats, steps, queue, set, active, tab, q, paper, day, students: computed(() => find(students.value, ['name', 'branch'])), companies: computed(() => find(companies.value, ['company_name', 'hr_contact'])), drives: computed(() => find(drives.value, ['job_title', 'company_name'])) };
-  },
-  template: `<div class="wrap page" v-if="stats"><h1>{{ stats.selected_students }} of {{ stats.total_students }} students placed so far</h1>
-    <section v-if="queue.length"><h2 style="margin-bottom:14px">Waiting for your decision</h2><TransitionGroup name="list" tag="div" class="queue felt"><article class="slot" v-for="(x, i) in queue" :key="x.kind + x.id"><span class="pin"></span><div class="note" :style="paper(x.kind === 'drives' ? 0 : 1, i)"><span class="who">{{ x.about }}</span><h3>{{ x.title }}</h3><p style="overflow-wrap:anywhere">{{ x.more }}</p><div class="row" style="margin-top:auto;padding-top:8px"><button class="btn small" style="width:auto;margin:0" @click="set(x.kind, x.id, 'Approved')">Approve</button><button class="link" @click="set(x.kind, x.id, x.kind === 'drives' ? 'Rejected' : 'Blacklisted')">Reject</button></div></div></article></TransitionGroup></section>
-    <section class="split"><div class="card"><h2 style="margin-bottom:18px">How far students have got</h2><div class="funnel"><div v-for="(s, i) in steps" :style="{ '--v': s.v, '--i': i }"><b class="num">{{ s.n }}</b>{{ s.label }}</div></div></div>
-      <div class="card"><h2 style="margin-bottom:18px">Placed in each branch</h2><table><tbody><tr v-for="b in stats.branches"><td>{{ b.name }}</td><td class="num"><strong>{{ b.placed }}</strong> of {{ b.students }}</td></tr></tbody></table></div></section>
-    <section class="card"><div class="head" style="margin-bottom:20px"><div class="tabs" role="tablist"><button v-for="t in ['students', 'companies', 'drives']" role="tab" :aria-selected="tab === t" @click="tab = t">{{ { students: 'Students', companies: 'Companies', drives: 'Jobs' }[t] }}</button></div><input type="search" aria-label="Search this list" placeholder="Search" v-model="q" style="width:min(260px,100%)"></div>
-      <div class="scroll"><table v-if="tab === 'students'"><thead><tr><th>Name</th><th>Branch</th><th>CGPA</th><th>Applied to</th><th>Placed at</th><th>Account</th></tr></thead><tbody><tr v-for="s in students" :key="s.id"><td><strong>{{ s.name }}</strong></td><td>{{ s.branch }}</td><td class="num">{{ s.cgpa }}</td><td class="num">{{ s.applications }}</td><td>{{ s.placed || '' }}</td><td><button class="link" @click="active(s)">{{ s.active ? 'Turn off' : 'Turn on' }}</button></td></tr></tbody></table>
-      <table v-else-if="tab === 'companies'"><thead><tr><th>Company</th><th>HR contact</th><th>Jobs</th><th>Status</th></tr></thead><tbody><tr v-for="c in companies" :key="c.id"><td><strong>{{ c.company_name }}</strong></td><td>{{ c.hr_contact }}</td><td class="num">{{ c.drives }}</td><td><select :value="c.approval_status" :aria-label="'Status of ' + c.company_name" @change="set('companies', c.id, $event.target.value)"><option>Approved</option><option>Pending</option><option value="Blacklisted">Blocked</option></select></td></tr></tbody></table>
-      <table v-else><thead><tr><th>Job</th><th>Company</th><th>Applicants</th><th>Deadline</th><th>Status</th></tr></thead><tbody><tr v-for="d in drives" :key="d.id"><td><strong>{{ d.job_title }}</strong></td><td>{{ d.company_name }}</td><td class="num">{{ d.applicants }}</td><td>{{ day(d.application_deadline) }}</td><td><select :value="d.status" :aria-label="'Status of ' + d.job_title" @change="set('drives', d.id, $event.target.value)"><option>Approved</option><option>Pending</option><option>Closed</option><option>Rejected</option></select></td></tr></tbody></table></div></section></div>`,
+const CompanyDrives = {
+    template: `
+        <div>
+            <div class="d-flex justify-content-between align-items-center mb-4">
+                <h2 class="mb-0 text-dark font-weight-bold">My Placement Drives</h2>
+                <router-link to="/company/dashboard" class="btn btn-outline-secondary fw-bold">
+                    ← Back to Dashboard
+                </router-link>
+            </div>
+            <button class="btn mb-4 fw-bold shadow-sm" :class="showForm ? 'btn-danger' : 'btn-success'" @click="showForm = !showForm">
+                {{ showForm ? 'Cancel Creation' : 'Create New Drive' }}
+            </button>
+            
+            <div class="card p-4 mb-4" v-if="showForm">
+                <h4>Create Drive</h4>
+                <form @submit.prevent="createDrive">
+                    <div class="row">
+                        <div class="col-md-6 mb-3">
+                            <label>Job Title</label>
+                            <input v-model="form.job_title" class="form-control" required>
+                        </div>
+                        <div class="col-md-6 mb-3">
+                            <label>Branch Eligibility</label>
+                            <input v-model="form.branch_eligibility" class="form-control" required>
+                        </div>
+                    </div>
+                    <div class="mb-3">
+                        <label>Job Description</label>
+                        <textarea v-model="form.job_description" class="form-control" required></textarea>
+                    </div>
+                    <div class="row">
+                        <div class="col-md-4 mb-3">
+                            <label>Min CGPA</label>
+                            <input v-model="form.min_cgpa" type="number" step="0.1" class="form-control" required>
+                        </div>
+                        <div class="col-md-4 mb-3">
+                            <label>Year</label>
+                            <input v-model="form.year_eligibility" type="number" class="form-control" required>
+                        </div>
+                        <div class="col-md-4 mb-3">
+                            <label>Deadline (UTC)</label>
+                            <input v-model="form.application_deadline" type="datetime-local" class="form-control" required>
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-primary">Submit for Approval</button>
+                </form>
+            </div>
+
+            <table class="table table-bordered table-striped mt-3">
+                <thead class="table-dark">
+                    <tr>
+                        <th>Title</th>
+                        <th>Deadline</th>
+                        <th>Status</th>
+                        <th>Applicants</th>
+                        <th>Action</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr v-for="d in drives" :key="d.id">
+                        <td>{{ d.job_title }}</td>
+                        <td>{{ new Date(d.application_deadline).toLocaleString() }}</td>
+                        <td>
+                            <span class="badge" :class="{'bg-warning': d.status==='Pending', 'bg-success': d.status==='Approved', 'bg-secondary': d.status==='Closed', 'bg-danger': d.status==='Rejected'}">
+                                {{ d.status }}
+                            </span>
+                        </td>
+                        <td>{{ d.applicants_count }}</td>
+                        <td>
+                            <router-link :to="'/company/drives/' + d.id + '/applications'" class="btn btn-sm btn-info">View Apps</router-link>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    `,
+    setup() {
+        const drives = ref([]);
+        const showForm = ref(false);
+        const form = reactive({
+            job_title: '', job_description: '', branch_eligibility: '', min_cgpa: '', year_eligibility: '', application_deadline: ''
+        });
+
+        const load = async () => {
+            const res = await axios.get('/api/company/drives');
+            drives.value = res.data;
+        };
+        onMounted(load);
+
+        const createDrive = async () => {
+            // append Z for UTC
+            const data = { ...form, application_deadline: form.application_deadline + ":00Z" };
+            try {
+                await axios.post('/api/company/drives', data);
+                showForm.value = false;
+                load();
+            } catch (e) {
+                alert('Error: ' + (e.response?.data?.msg || 'Network error'));
+            }
+        };
+
+        return { drives, showForm, form, createDrive };
+    }
 };
+
+const CompanyApplications = {
+    template: `
+        <div>
+            <div class="d-flex justify-content-between align-items-center mb-4">
+                <h2 class="mb-0 text-dark font-weight-bold">Applications for Drive #{{ $route.params.id }}</h2>
+                <router-link to="/company/drives" class="btn btn-outline-secondary fw-bold">← Back to Drives</router-link>
+            </div>
+            
+            <div v-if="loading" class="text-center mt-5">Loading applications...</div>
+            
+            <table class="table table-bordered">
+                <thead class="table-dark">
+                    <tr>
+                        <th>Student Name</th>
+                        <th>Branch</th>
+                        <th>CGPA</th>
+                        <th>Resume</th>
+                        <th>Date</th>
+                        <th>Status</th>
+                        <th>Interview Details</th>
+                        <th>Action</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr v-for="a in apps" :key="a.application_id">
+                        <td>{{ a.student_name }}</td>
+                        <td>{{ a.branch }}</td>
+                        <td>{{ a.cgpa }}</td>
+                        <td><a :href="a.resume_link" target="_blank" v-if="a.resume_link">Link</a><span v-else>N/A</span></td>
+                        <td>{{ new Date(a.application_date).toLocaleDateString() }}</td>
+                        <td>
+                            <span class="badge" :class="{'bg-primary': a.status==='Applied', 'bg-info': a.status==='Shortlisted', 'bg-success': a.status==='Selected', 'bg-danger': a.status==='Rejected'}">
+                                {{ a.status }}
+                            </span>
+                        </td>
+                        <td>
+                             <div v-if="a.status === 'Shortlisted' || a.status === 'Selected'">
+                                <div class="mb-1">
+                                    <input type="datetime-local" class="form-control form-control-sm mb-1" v-model="a.new_interview_date" title="Interview Date">
+                                    <input type="url" class="form-control form-control-sm" v-model="a.new_interview_link" placeholder="Interview Link">
+                                </div>
+                                <button class="btn btn-warning btn-sm w-100" @click="scheduleInterview(a.application_id, a.new_interview_date, a.new_interview_link)">Schedule</button>
+                                <div v-if="a.interview_date" class="mt-2 text-muted small">
+                                    <strong>Scheduled:</strong> {{ new Date(a.interview_date).toLocaleString() }}<br>
+                                    <a :href="a.interview_link" target="_blank" v-if="a.interview_link">Join Link</a>
+                                </div>
+                             </div>
+                             <div v-else class="text-muted small">Shortlist candidate first</div>
+                        </td>
+                        <td>
+                            <select class="form-select form-select-sm mb-1" @change="updateStatus(a.application_id, $event.target.value)">
+                                <option disabled selected>Update</option>
+                                <option value="Shortlisted">Shortlist</option>
+                                <option value="Selected">Select</option>
+                                <option value="Rejected">Reject</option>
+                            </select>
+                            <button v-if="a.status === 'Selected'" class="btn btn-primary btn-sm w-100" @click="generateOffer(a.application_id)">Send Offer</button>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    `,
+    setup() {
+        return {};
+    },
+    data() {
+        return { apps: [], loading: true };
+    },
+    async mounted() {
+        this.load();
+    },
+    methods: {
+        async load() {
+            const res = await axios.get(`/api/company/drives/${this.$route.params.id}/applications`);
+            this.apps = res.data.map(app => ({
+                ...app,
+                new_interview_date: app.interview_date ? app.interview_date.slice(0, 16) : '',
+                new_interview_link: app.interview_link || ''
+            }));
+            this.loading = false;
+        },
+        async updateStatus(appId, status) {
+            await axios.put(`/api/company/applications/${appId}/status`, { status });
+            this.load();
+        },
+        async scheduleInterview(appId, dateVal, linkVal) {
+            if (!dateVal && !linkVal) return;
+            try {
+                // Ensure properly formatted UTC Z if not empty
+                const formattedDate = dateVal ? (dateVal.includes('Z') ? dateVal : dateVal + ":00Z") : null;
+                await axios.put(`/api/company/applications/${appId}/interview`, {
+                    interview_date: formattedDate,
+                    interview_link: linkVal
+                });
+                alert('Interview Scheduled!');
+                this.load();
+            } catch (e) {
+                alert(e.response?.data?.msg || 'Error scheduling interview');
+            }
+        },
+        async generateOffer(appId) {
+            try {
+                const res = await axios.post(`/api/company/applications/${appId}/offer`, { salary: '10 LPA', joining_date: 'Fall' });
+                alert(res.data.msg + "\n\n" + res.data.letter);
+            } catch (e) {
+                alert(e.response?.data?.msg || 'Error generating offer');
+            }
+        }
+    }
+}
+
+
+// Router
+const routes = [
+    { path: '/', component: Home },
+    { path: '/login', component: Login },
+    { path: '/register', component: Register },
+    { path: '/admin/dashboard', component: AdminDashboard },
+    { path: '/admin/companies', component: AdminCompanies },
+    { path: '/admin/students', component: AdminStudents },
+    { path: '/admin/drives', component: AdminDrives },
+    { path: '/student/dashboard', component: StudentDashboard },
+    { path: '/student/drives', component: StudentDrives },
+    { path: '/student/applications', component: StudentApplications },
+    { path: '/company/dashboard', component: CompanyDashboard },
+    { path: '/company/drives', component: CompanyDrives },
+    { path: '/company/drives/:id/applications', component: CompanyApplications },
+];
 
 const router = createRouter({
-  history: createWebHistory(), scrollBehavior: () => ({ top: 0 }),
-  routes: [
-    { path: '/', component: Home }, { path: '/login', component: Login }, { path: '/register', component: Register }, { path: '/profile', component: Profile, meta: { role: 'any' } },
-    { path: '/student/drives', alias: '/student/dashboard', component: StudentDrives, meta: { role: 'student' } }, { path: '/student/applications', component: StudentApplications, meta: { role: 'student' } },
-    { path: '/company/drives', alias: '/company/dashboard', component: CompanyDrives, meta: { role: 'company' } }, { path: '/company/new', component: NewDrive, meta: { role: 'company' } }, { path: '/company/drives/:id/applications', component: HiringBoard, meta: { role: 'company' } },
-    { path: '/admin/dashboard', component: Admin, meta: { role: 'admin' } }, { path: '/:rest(.*)*', redirect: '/' },
-  ],
-});
-router.beforeEach(to => {
-  if (to.meta.role && !me.token) return '/login';
-  if (to.meta.role && to.meta.role !== 'any' && to.meta.role !== me.role) return HOME[me.role] || '/login';
+    history: createWebHistory(),
+    routes
 });
 
-const app = createApp({
-  setup() {
-    const links = computed(() => ({ student: [['/student/drives', 'Jobs'], ['/student/applications', 'Your applications'], ['/profile', 'Profile']], company: [['/company/drives', 'Your jobs'], ['/profile', 'Profile']], admin: [['/admin/dashboard', 'Overview']] }[me.role] || []));
-    const out = () => { signOut(); router.push('/'); };
-    const reset = () => attempt(async () => { const r = await api('POST', '/auth/demo-reset'); signOut(); await router.push('/'); say(r.msg); });
-    return { me, links, out, reset, toast, sandbox: document.body.dataset.sandbox };
-  },
-  template: `<header class="top"><div class="wrap"><router-link class="brand" to="/"><img src="/static/favicon.svg" alt="">Placement Portal</router-link><nav aria-label="Main">
-      <template v-if="me.token"><router-link v-for="[to, label] in links" :to="to">{{ label }}</router-link><button @click="out">Sign out</button></template><template v-else><router-link to="/login">Sign in</router-link><router-link to="/register">Make an account</router-link></template></nav></div></header>
-    <main><router-view :key="$route.path" /></main>
-    <footer><div class="wrap"><span>Built by <a href="https://gaurav-agnihotri.vercel.app">Gaurav Agnihotri</a> with Flask and Vue. <a href="https://github.com/agnihotrigaurav22/Placement-Portal-App">Source code</a></span><span v-if="sandbox">You're using a private copy of made-up data. <button class="link" @click="reset">Start it again</button></span></div></footer>
-    <Transition name="toast"><div v-if="toast" class="toast" role="status">{{ toast }}</div></Transition>`,
-});
-app.use(router).mount('#app');
+// App initialization
+const App = {
+    setup() {
+        const isAuthenticated = ref(!!localStorage.getItem('token'));
+        const role = ref(localStorage.getItem('role') || '');
+        const userName = ref(localStorage.getItem('name') || '');
+
+        onMounted(async () => {
+            if (isAuthenticated.value && !userName.value) {
+                try {
+                    const res = await axios.get('/api/auth/me');
+                    let name = 'Admin';
+                    if (res.data.role === 'student' && res.data.student_profile) {
+                        name = res.data.student_profile.name;
+                    } else if (res.data.role === 'company' && res.data.company_profile) {
+                        name = res.data.company_profile.company_name;
+                    }
+                    userName.value = name;
+                    localStorage.setItem('name', name);
+                } catch (e) {
+                    console.error("Failed to fetch user context", e);
+                }
+            }
+        });
+
+        const logout = () => {
+            localStorage.removeItem('token');
+            localStorage.removeItem('role');
+            localStorage.removeItem('name');
+            isAuthenticated.value = false;
+            role.value = '';
+            userName.value = '';
+            window.location.href = '/';
+        };
+
+        return { isAuthenticated, role, userName, logout };
+    }
+};
+
+const app = createApp(App);
+app.use(router);
+app.mount('#app');

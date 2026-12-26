@@ -2,9 +2,11 @@
 import random
 from datetime import datetime, timedelta
 
+from werkzeug.security import generate_password_hash
+
 from models import Application, CompanyProfile, PlacementDrive, StudentProfile, User
 
-DEMO_EMAILS = {'student': 'riya@example.com', 'company': 'hiring@kestrel.example.com', 'admin': 'admin@example.com'}
+DEMO_EMAILS = {'student': 'riya@example.com', 'company': 'hiring@kestrel.example.com', 'admin': 'admin@institute.edu'}
 
 COMPANIES = [('Kestrel Labs', 'kestrel', 'Approved'), ('Banyan Systems', 'banyan', 'Approved'), ('Tidewater Analytics', 'tidewater', 'Approved'),
              ('Copperline Motors', 'copperline', 'Approved'), ('Fernhill Bank', 'fernhill', 'Approved'), ('Lantern Health', 'lantern', 'Approved'),
@@ -36,11 +38,11 @@ def can_apply(student, drive):
     return student.cgpa >= drive.min_cgpa and ('Any' in allowed or student.branch in allowed)
 
 
-def seed(session, admin_hash='!', when=None):
-    """'!' is not a valid hash, so sample accounts can't be signed into with a password."""
+def seed(session, admin_password='admin123', when=None):
+    """You can sign in as the three accounts in DEMO_EMAILS. '!' is not a valid hash, so the others can't be used."""
     rng, now = random.Random(5), when or datetime.utcnow()
     year = now.year + 1 if now.month > 6 else now.year
-    session.add(User(email=DEMO_EMAILS['admin'], password=admin_hash, role='admin', created_at=now))
+    session.add(User(email=DEMO_EMAILS['admin'], password=generate_password_hash(admin_password), role='admin', created_at=now))
 
     students = []
     for i, name in enumerate(NAMES):
@@ -50,14 +52,14 @@ def seed(session, admin_hash='!', when=None):
             branch, cgpa = 'Data Science', 8.2
         profile = StudentProfile(name=name, branch=branch, cgpa=cgpa, year_of_graduation=year, resume_link='https://example.com/resume')
         email = DEMO_EMAILS['student'] if i == 0 else name.lower().replace(' ', '.') + '@example.com'
-        session.add(User(email=email, password='!', role='student', student_profile=profile, created_at=now - timedelta(days=70 - i)))
+        session.add(User(email=email, password=generate_password_hash('student123') if i == 0 else '!', role='student', student_profile=profile, created_at=now - timedelta(days=70 - i)))
         students.append(profile)
 
     companies = []
     for name, slug, status in COMPANIES:
         address = f'hiring@{slug}.example.com'
         profile = CompanyProfile(company_name=name, hr_contact=address, website=f'https://{slug}.example.com', approval_status=status)
-        session.add(User(email=address, password='!', role='company', company_profile=profile, created_at=now))
+        session.add(User(email=address, password=generate_password_hash('company123') if address == DEMO_EMAILS['company'] else '!', role='company', company_profile=profile, created_at=now))
         companies.append(profile)
 
     placed = set()

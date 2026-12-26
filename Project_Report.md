@@ -2,8 +2,6 @@
 
 **Author:**  
 Gaurav Agnihotri  
-removed  
-removed@example.com
 
 **About:**  
 Myself Gaurav Agnihotri, I’m a student and learner with a passion for Computer Science and building robust software. My interests span across backend development, data science, and emerging cloud technologies. I’m deeply passionate about learning new technical frameworks and building secure, data-driven web solutions that solve real-world problems.

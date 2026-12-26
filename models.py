@@ -1,7 +1,9 @@
 from flask_sqlalchemy import SQLAlchemy
 from datetime import datetime
 
-db = SQLAlchemy()
+from demo import SandboxSession
+
+db = SQLAlchemy(session_options={'class_': SandboxSession})
 
 class User(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -45,7 +47,7 @@ class PlacementDrive(db.Model):
     min_cgpa = db.Column(db.Float, nullable=False)
     year_eligibility = db.Column(db.Integer, nullable=False)
     application_deadline = db.Column(db.DateTime, nullable=False)
-    status = db.Column(db.String(50), default='Pending') # Pending, Approved, Closed
+    status = db.Column(db.String(50), default='Pending') # Pending, Approved, Closed, Rejected
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
     applications = db.relationship('Application', backref='drive', cascade="all, delete-orphan")
@@ -58,3 +60,5 @@ class Application(db.Model):
     status = db.Column(db.String(50), default='Applied') # Applied, Shortlisted, Selected, Rejected
     interview_date = db.Column(db.DateTime, nullable=True)
     interview_link = db.Column(db.String(255), nullable=True)
+    offer_salary = db.Column(db.String(60), nullable=True)
+    offer_joining = db.Column(db.String(60), nullable=True)

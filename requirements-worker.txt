@@ -1,0 +1,4 @@
+# Only needed for the scheduled emails in tasks.py
+-r requirements.txt
+celery>=5.4
+redis>=5.0

@@ -1,21 +1,20 @@
 import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import csv
 import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from celery import Celery
 from celery.schedules import crontab
-from models import db, User, PlacementDrive, Application, StudentProfile
+from config import Config
+from models import User, PlacementDrive
 from datetime import datetime, timedelta
 import logging
 
 def make_celery(app_name=__name__):
     celery = Celery(
         app_name,
-        broker='redis://localhost:6379/1',
-        backend='redis://localhost:6379/2'
+        broker=Config.CELERY_BROKER_URL
     )
     return celery
 
@@ -23,39 +22,12 @@ celery_app = make_celery()
 
 
 @celery_app.task
-def export_applications_csv(student_id):
-    from app import create_app
-    app = create_app()
-    with app.app_context():
-        student = StudentProfile.query.get(student_id)
-        if not student:
-            return "Student not found"
-            
-        applications = Application.query.filter_by(student_id=student.id).all()
-        
-        filename = f"applications_export_{student_id}.csv"
-        filepath = os.path.join(app.root_path, 'static', filename)
-        
-        with open(filepath, 'w', newline='') as f:
-            writer = csv.writer(f)
-            writer.writerow(['Student ID', 'Company Name', 'Drive Title', 'Application Status', 'Application Date'])
-            for app_rec in applications:
-                writer.writerow([
-                    student_id,
-                    app_rec.drive.company.company_name,
-                    app_rec.drive.job_title,
-                    app_rec.status,
-                    app_rec.application_date.isoformat()
-                ])
-        
-        alert_msg = f"Alert: The CSV export for {student.name}'s placement applications is generated! Link: /static/{filename}"
-        print(alert_msg)
-        return filepath
-
-@celery_app.task
 def daily_reminders():
     from app import create_app
     app = create_app()
+    if not app.config['MAIL_USERNAME']:
+        print('MAIL_USERNAME is not set, so no email was sent.')
+        return
     with app.app_context():
         import smtplib
         from email.mime.text import MIMEText
@@ -124,8 +96,7 @@ def daily_reminders():
             server_port = app.config.get('MAIL_PORT', 587)
             server = smtplib.SMTP(server_host, server_port)
             
-            if app.config.get('MAIL_USE_TLS', True):
-                server.starttls()
+            server.starttls()
             
             username = app.config.get('MAIL_USERNAME')
             password = app.config.get('MAIL_PASSWORD')
@@ -144,6 +115,9 @@ def daily_reminders():
 def monthly_activity_report(test_current_month=False):
     from app import create_app
     app = create_app()
+    if not app.config['MAIL_USERNAME']:
+        print('MAIL_USERNAME is not set, so no email was sent.')
+        return
     with app.app_context():
         import smtplib
         from datetime import datetime, timedelta
@@ -246,8 +220,8 @@ def monthly_activity_report(test_current_month=False):
             try:
                 msg = MIMEMultipart('alternative')
                 msg['Subject'] = f"Placement Portal - {month_name} Activity Report"
-                msg['From'] = "removed@example.com"
-                msg['To'] = "removed@example.com"
+                msg['From'] = app.config['MAIL_USERNAME']
+                msg['To'] = app.config['REPORT_RECIPIENT'] or admin.email
                 part = MIMEText(html_content, 'html')
                 msg.attach(part)
                 
@@ -256,8 +230,7 @@ def monthly_activity_report(test_current_month=False):
                 server_port = app.config.get('MAIL_PORT', 587)
                 server = smtplib.SMTP(server_host, server_port)
                 
-                if app.config.get('MAIL_USE_TLS', True):
-                    server.starttls()
+                server.starttls()
     
                 username = app.config.get('MAIL_USERNAME')
                 password = app.config.get('MAIL_PASSWORD')
@@ -268,7 +241,7 @@ def monthly_activity_report(test_current_month=False):
                 server.quit()
                 print(f"Monthly HTML report successfully sent via email to {admin.email}.")
             except Exception as e:
-                print(f"Mail failed to send. MOCK Fallback HTML log: {html_content}")
+                print(f"Mail failed to send: {e}")
 
 celery_app.conf.beat_schedule = {
     'daily-reminders': {
